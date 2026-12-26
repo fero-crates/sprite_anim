@@ -1,0 +1,12 @@
+[package]
+name = "sprite_anim"
+version = "0.1.0"
+description = "Open 2D sprite animation state machine with semantic event frames, anchor sockets, and paper-doll palette swap layers"
+license = "MIT"
+repository = "https://github.com/fero-crates/sprite_anim"
+authors = ["Fero Contributors"]
+categories = ["game-development", "graphics"]
+keywords = ["sprite", "animation", "paper-doll", "palette-swap", "2d"]
+
+[dependencies]
+math = "0.2.1"

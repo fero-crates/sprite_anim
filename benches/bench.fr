@@ -1,0 +1,17 @@
+//! Benchmarks for `sprite_anim`.
+
+use sprite_anim::{AnimClip, AnimPlayer, FrameDef};
+
+#[bench]
+fn bench_anim_1000_units() {
+    let clip = AnimClip::new("walk", true)
+        .with_frame(FrameDef::new(0, 0.15))
+        .with_frame(FrameDef::new(1, 0.15))
+        .with_frame(FrameDef::new(2, 0.15))
+        .with_frame(FrameDef::new(3, 0.15));
+    let mut players: Vec<AnimPlayer> = (0..1000).map(|_| AnimPlayer::new(0)).collect();
+    for p in players.iter_mut() {
+        p.advance(&clip, 0.033, |_| {});
+    }
+    assert_eq!(players.len(), 1000);
+}
