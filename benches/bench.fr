@@ -1,6 +1,6 @@
 //! Benchmarks for `sprite_anim`.
 
-use sprite_anim::{AnimClip, AnimPlayer, FrameDef};
+use sprite_anim::{AnimClip, AnimPlayer, FrameDef, PaletteRamp};
 
 #[bench]
 fn bench_anim_1000_units() {
@@ -14,4 +14,20 @@ fn bench_anim_1000_units() {
         p.advance(&clip, 0.033, |_| {});
     }
     assert_eq!(players.len(), 1000);
+}
+
+#[bench]
+fn bench_palette_swap_64x64() {
+    let from = PaletteRamp::new([0x181818, 0x444444, 0x888888, 0xcccccc]);
+    let to = PaletteRamp::new([0x241038, 0x5c2490, 0x9c48d8, 0xdcb4ff]);
+    let mut rgba = vec![0u8; 64 * 64 * 4];
+    for i in 0..(64 * 64) {
+        let shade = from.shades[i % 4];
+        rgba[i * 4] = ((shade >> 16) & 0xff) as u8;
+        rgba[i * 4 + 1] = ((shade >> 8) & 0xff) as u8;
+        rgba[i * 4 + 2] = (shade & 0xff) as u8;
+        rgba[i * 4 + 3] = 255;
+    }
+    let swapped = PaletteRamp::swap_rgba(&mut rgba, &from, &to).unwrap();
+    assert_eq!(swapped, 64 * 64);
 }

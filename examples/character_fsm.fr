@@ -1,0 +1,53 @@
+//! Demonstrates clip state-machine transitions, semantic events, sockets, and palette swaps.
+//!
+//! Run with `fero run --example character_fsm`.
+
+use sprite_anim::{AnimClip, AnimPlayer, FrameDef, PaletteRamp, Socket};
+
+const CLIP_IDLE: usize = 0;
+const CLIP_ATTACK: usize = 1;
+
+fn main() {
+    let clips = [
+        AnimClip::new("idle", true)
+            .with_frame(FrameDef::new(0, 0.25))
+            .with_frame(FrameDef::new(1, 0.25))
+            .with_socket(Socket::new("hand", 4.0, 2.0)),
+        AnimClip::new("attack", false)
+            .with_frame(FrameDef::new(2, 0.08).with_event("windup"))
+            .with_frame(FrameDef::new(3, 0.08).with_event("hit"))
+            .with_frame(FrameDef::new(4, 0.12).with_event("recover"))
+            .with_socket(Socket::new("weapon_tip", 12.0, -3.0)),
+    ];
+
+    let mut player = AnimPlayer::new(CLIP_IDLE);
+    player.play(CLIP_ATTACK);
+
+    for tick in 0..5 {
+        let clip = &clips[player.clip()];
+        player.advance(clip, 0.07, |ev| {
+            println!("tick {tick}: event `{ev}` on clip `{}`", clip.name());
+            if ev == "hit" {
+                if let Some((sx, sy)) = clip.socket("weapon_tip") {
+                    println!("  spawn hitbox at socket ({sx}, {sy})");
+                }
+            }
+        });
+        println!(
+            "tick {tick}: frame={}, sprite={:?}, finished={}",
+            player.frame(),
+            player.sprite(clip),
+            player.is_finished()
+        );
+        if player.is_finished() {
+            player.play(CLIP_IDLE);
+        }
+    }
+
+    // Recolor a 2-pixel cape strip from red team to blue team.
+    let red_team = PaletteRamp::new([0x400808, 0x801010, 0xc02020, 0xff4040]);
+    let blue_team = PaletteRamp::new([0x081440, 0x102880, 0x2048c0, 0x4080ff]);
+    let mut cape_rgba = [0x80, 0x10, 0x10, 255, 0xff, 0x40, 0x40, 255];
+    let remapped = PaletteRamp::swap_rgba(&mut cape_rgba, &red_team, &blue_team).unwrap();
+    println!("Remapped {remapped} cape pixels -> {:?}", cape_rgba);
+}

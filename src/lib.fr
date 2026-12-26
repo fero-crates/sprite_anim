@@ -2,24 +2,39 @@
 //! and multi-layer paper-doll palette swapping.
 //!
 //! # Quick Start
+//!
 //! ```fero
 //! use sprite_anim::{AnimClip, AnimPlayer, FrameDef, Socket};
 //!
 //! let clip = AnimClip::new("attack", false)
-//!     .with_frame(FrameDef::new(0, 0.1))
+//!     .with_frame(FrameDef::new(0, 0.1).with_event("windup"))
 //!     .with_frame(FrameDef::new(1, 0.1).with_event("hit"))
 //!     .with_socket(Socket::new("muzzle", 0.5, 0.0));
 //!
 //! let mut player = AnimPlayer::new(0);
 //! let mut events = Vec::new();
 //! player.advance(&clip, 0.12, |ev| events.push(ev.to_string()));
-//! assert_eq!(player.frame_index(&clip), 1);
-//! assert_eq!(events, vec!["hit"]);
+//! assert_eq!(player.frame(), 1);
+//! assert_eq!(player.sprite(&clip), Some(1));
+//! assert_eq!(events, vec!["windup", "hit"]);
 //! ```
 
 #![deny(missing_docs)]
 
+use std::{error::Error, fmt};
+
+const MIN_FRAME_DURATION: f32 = 0.001;
+
 /// Named anchor offset relative to sprite center (e.g. muzzle, shadow, helmet).
+///
+/// # Examples
+///
+/// ```fero
+/// use sprite_anim::Socket;
+///
+/// let muzzle = Socket::new("muzzle", 6.0, -2.0);
+/// assert_eq!(muzzle.name, "muzzle");
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct Socket {
     /// Socket name (e.g. `"muzzle"`, `"helmet"`).
@@ -42,22 +57,29 @@ impl Socket {
 }
 
 /// One frame inside an [`AnimClip`].
+///
+/// Frame durations are guaranteed to be finite and at least `0.001` seconds so playback can never
+/// stall or loop infinitely.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameDef {
-    /// Sprite slot/frame index in the atlas.
-    pub sprite: usize,
-    /// Frame duration in seconds.
-    pub duration: f32,
-    /// Optional semantic event name triggered upon entering this frame (e.g. `"hit"`, `"burst"`).
-    pub event: Option<String>,
+    sprite: usize,
+    duration: f32,
+    event: Option<String>,
 }
 
 impl FrameDef {
     /// Creates a frame referencing atlas slot `sprite` lasting `duration` seconds.
+    ///
+    /// Non-finite durations or values smaller than `0.001` are clamped to `0.001`.
     pub fn new(sprite: usize, duration: f32) -> FrameDef {
+        let duration = if duration.is_finite() {
+            duration.max(MIN_FRAME_DURATION)
+        } else {
+            MIN_FRAME_DURATION
+        };
         FrameDef {
             sprite,
-            duration: duration.max(0.001),
+            duration,
             event: None,
         }
     }
@@ -67,19 +89,44 @@ impl FrameDef {
         self.event = Some(name.to_string());
         self
     }
+
+    /// Returns the sprite slot index in the atlas.
+    pub fn sprite(&self) -> usize {
+        self.sprite
+    }
+
+    /// Returns the frame duration in seconds.
+    pub fn duration(&self) -> f32 {
+        self.duration
+    }
+
+    /// Returns the optional semantic event tag attached to this frame.
+    pub fn event(&self) -> Option<&str> {
+        self.event.as_deref()
+    }
 }
 
 /// Sequence of frames, playback mode, and attachment sockets.
+///
+/// # Examples
+///
+/// ```fero
+/// use sprite_anim::{AnimClip, FrameDef, Socket};
+///
+/// let walk = AnimClip::new("walk", true)
+///     .with_frame(FrameDef::new(0, 0.12).with_event("step_l"))
+///     .with_frame(FrameDef::new(1, 0.12).with_event("step_r"))
+///     .with_socket(Socket::new("feet", 0.0, 8.0));
+///
+/// assert_eq!(walk.len(), 2);
+/// assert_eq!(walk.socket("feet"), Some((0.0, 8.0)));
+/// ```
 #[derive(Clone, Debug, PartialEq)]
 pub struct AnimClip {
-    /// Clip identifier (e.g. `"idle"`, `"move"`, `"attack"`, `"death"`).
-    pub name: String,
-    /// Whether playback wraps to frame 0 after the final frame.
-    pub looping: bool,
-    /// Ordered frames of the clip.
-    pub frames: Vec<FrameDef>,
-    /// Named attachment sockets.
-    pub sockets: Vec<Socket>,
+    name: String,
+    looping: bool,
+    frames: Vec<FrameDef>,
+    sockets: Vec<Socket>,
 }
 
 impl AnimClip {
@@ -93,16 +140,55 @@ impl AnimClip {
         }
     }
 
-    /// Appends a frame definition.
+    /// Appends a frame definition and returns the updated clip.
     pub fn with_frame(mut self, frame: FrameDef) -> AnimClip {
         self.frames.push(frame);
         self
     }
 
-    /// Registers a named attachment socket.
+    /// Registers a named attachment socket and returns the updated clip.
     pub fn with_socket(mut self, socket: Socket) -> AnimClip {
         self.sockets.push(socket);
         self
+    }
+
+    /// Returns the clip name.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns `true` if the clip loops back to frame 0 after its final frame.
+    pub fn is_looping(&self) -> bool {
+        self.looping
+    }
+
+    /// Returns the ordered slice of frames in this clip.
+    pub fn frames(&self) -> &[FrameDef] {
+        &self.frames
+    }
+
+    /// Returns all attachment sockets registered on this clip.
+    pub fn sockets(&self) -> &[Socket] {
+        &self.sockets
+    }
+
+    /// Returns the number of frames in this clip.
+    pub fn len(&self) -> usize {
+        self.frames.len()
+    }
+
+    /// Returns `true` if the clip has no frames.
+    pub fn is_empty(&self) -> bool {
+        self.frames.is_empty()
+    }
+
+    /// Returns the sum of all frame durations in seconds.
+    pub fn total_duration(&self) -> f32 {
+        let mut total = 0.0f32;
+        for f in &self.frames {
+            total += f.duration;
+        }
+        total
     }
 
     /// Looks up a socket offset by name.
@@ -117,20 +203,16 @@ impl AnimClip {
 /// Stateful clip playback cursor supporting variable speed and frame-entry event dispatch.
 #[derive(Copy, Clone, Debug, PartialEq)]
 pub struct AnimPlayer {
-    /// Active clip index in the caller's clip table.
-    pub clip: usize,
-    /// Current frame index inside the clip.
-    pub frame: usize,
-    /// Elapsed seconds within the current frame.
-    pub elapsed: f32,
-    /// Playback speed multiplier (`1.0` = normal).
-    pub speed: f32,
-    /// `true` once a non-looping clip reaches its end.
-    pub finished: bool,
+    clip: usize,
+    frame: usize,
+    elapsed: f32,
+    speed: f32,
+    finished: bool,
+    started: bool,
 }
 
 impl AnimPlayer {
-    /// Starts playback at frame 0 of `clip`.
+    /// Starts playback at frame 0 of `clip` with speed `1.0`.
     pub fn new(clip: usize) -> AnimPlayer {
         AnimPlayer {
             clip,
@@ -138,28 +220,130 @@ impl AnimPlayer {
             elapsed: 0.0,
             speed: 1.0,
             finished: false,
+            started: false,
         }
     }
 
-    /// Switches to a new clip and resets playback to frame 0 if the clip changed.
+    /// Returns the active clip index in the caller's clip table.
+    pub fn clip(&self) -> usize {
+        self.clip
+    }
+
+    /// Returns the current frame index inside the active clip.
+    pub fn frame(&self) -> usize {
+        self.frame
+    }
+
+    /// Returns the elapsed seconds within the current frame.
+    pub fn elapsed(&self) -> f32 {
+        self.elapsed
+    }
+
+    /// Returns the playback speed multiplier (`1.0` = normal).
+    pub fn speed(&self) -> f32 {
+        self.speed
+    }
+
+    /// Sets the playback speed multiplier, clamping negative or non-finite values to `0.0`.
+    pub fn set_speed(&mut self, speed: f32) {
+        self.speed = if speed.is_finite() {
+            speed.max(0.0)
+        } else {
+            0.0
+        };
+    }
+
+    /// Builder-style variant of [`AnimPlayer::set_speed`].
+    pub fn with_speed(mut self, speed: f32) -> AnimPlayer {
+        self.set_speed(speed);
+        self
+    }
+
+    /// Returns `true` once a non-looping clip has reached its end.
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+
+    /// Switches to `clip` and resets playback to frame 0 if the clip index changed.
+    ///
+    /// To replay the currently active clip from frame 0, call [`AnimPlayer::restart`].
     pub fn play(&mut self, clip: usize) {
         if self.clip != clip {
             self.clip = clip;
-            self.frame = 0;
-            self.elapsed = 0.0;
-            self.finished = false;
+            self.restart();
         }
     }
 
+    /// Resets playback of the active clip to frame 0, clearing finished state so frame 0's event
+    /// will fire on the next [`AnimPlayer::advance`] call.
+    pub fn restart(&mut self) {
+        self.frame = 0;
+        self.elapsed = 0.0;
+        self.finished = false;
+        self.started = false;
+    }
+
     /// Advances playback by `dt` seconds, invoking `on_event` for each semantic frame event
-    /// crossed.
+    /// entered (including frame 0 on initial start, restart, or loop wraparound).
+    ///
+    /// Negative or non-finite `dt` values do not advance playback. If `self.frame()` is out of
+    /// bounds for `clip` (for example, if a shorter clip was passed without calling
+    /// [`AnimPlayer::play`]), playback safely resets to frame 0.
+    ///
+    /// # Examples
+    ///
+    /// ```fero
+    /// use sprite_anim::{AnimClip, AnimPlayer, FrameDef};
+    ///
+    /// let clip = AnimClip::new("cast", false)
+    ///     .with_frame(FrameDef::new(0, 0.1).with_event("start"))
+    ///     .with_frame(FrameDef::new(1, 0.1).with_event("release"));
+    ///
+    /// let mut player = AnimPlayer::new(0);
+    /// let mut fired = Vec::new();
+    /// player.advance(&clip, 0.15, |ev| fired.push(ev.to_string()));
+    /// assert_eq!(fired, vec!["start", "release"]);
+    /// assert_eq!(player.frame(), 1);
+    /// ```
     pub fn advance(&mut self, clip: &AnimClip, dt: f32, mut on_event: impl FnMut(&str)) {
         if clip.frames.is_empty() || self.finished {
             return;
         }
-        self.elapsed += dt * self.speed.max(0.0);
-        while self.elapsed >= clip.frames[self.frame].duration {
-            self.elapsed -= clip.frames[self.frame].duration;
+        if self.frame >= clip.frames.len() {
+            self.frame = 0;
+            self.elapsed = 0.0;
+            self.started = false;
+        }
+        if !self.started {
+            self.started = true;
+            if let Some(ev) = clip.frames[self.frame].event() {
+                on_event(ev);
+            }
+        }
+        if !dt.is_finite() || dt <= 0.0 || !self.speed.is_finite() || self.speed <= 0.0 {
+            return;
+        }
+        let delta = dt * self.speed;
+        if !delta.is_finite() {
+            return;
+        }
+        self.elapsed += delta;
+        loop {
+            let dur = clip.frames[self.frame].duration();
+            if self.elapsed < dur {
+                break;
+            }
+            let next_elapsed = self.elapsed - dur;
+            if clip.looping && next_elapsed >= self.elapsed {
+                let total = clip.total_duration();
+                self.elapsed = if total > 0.0 && total.is_finite() {
+                    self.elapsed % total
+                } else {
+                    0.0
+                };
+                break;
+            }
+            self.elapsed = next_elapsed;
             if self.frame + 1 < clip.frames.len() {
                 self.frame += 1;
             } else if clip.looping {
@@ -169,17 +353,37 @@ impl AnimPlayer {
                 self.elapsed = 0.0;
                 return;
             }
-            if let Some(ev) = &clip.frames[self.frame].event {
+            if let Some(ev) = clip.frames[self.frame].event() {
                 on_event(ev);
             }
         }
     }
 
-    /// Returns the sprite slot index for the current frame.
-    pub fn frame_index(&self, clip: &AnimClip) -> usize {
-        clip.frames.get(self.frame).map_or(0, |f| f.sprite)
+    /// Returns the atlas sprite slot index for the current frame, or `None` if `clip` is empty
+    /// or `self.frame()` is out of range for `clip`.
+    pub fn sprite(&self, clip: &AnimClip) -> Option<usize> {
+        clip.frames.get(self.frame).map(|f| f.sprite)
     }
 }
+
+/// Error returned when an RGBA8 pixel buffer length is not a multiple of 4 bytes.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct InvalidRgbaBuffer {
+    /// Byte length of the provided slice.
+    pub len: usize,
+}
+
+impl fmt::Display for InvalidRgbaBuffer {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(
+            f,
+            "RGBA8 buffer length ({}) must be a multiple of 4",
+            self.len
+        )
+    }
+}
+
+impl Error for InvalidRgbaBuffer {}
 
 /// Ordered 4-shade color ramp for indexed palette-swap paper-doll rendering.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -189,25 +393,71 @@ pub struct PaletteRamp {
 }
 
 impl PaletteRamp {
-    /// Remaps an RGBA8 buffer in-place by replacing `from` ramp colors with `to` ramp colors.
-    pub fn swap_rgba(rgba: &mut [u8], from: &PaletteRamp, to: &PaletteRamp) {
-        let mut i = 0;
-        while i + 3 < rgba.len() {
+    /// Creates a new 4-shade color ramp from `0xRRGGBB` values.
+    pub fn new(shades: [u32; 4]) -> PaletteRamp {
+        PaletteRamp { shades }
+    }
+
+    /// Remaps an RGBA8 buffer in-place by replacing opaque/translucent pixels matching `from`
+    /// shades with the corresponding `to` shades.
+    ///
+    /// Returns the number of remapped pixels, or [`InvalidRgbaBuffer`] if `rgba.len() % 4 != 0`.
+    /// Fully transparent pixels (`alpha == 0`) are skipped.
+    ///
+    /// # Examples
+    ///
+    /// ```fero
+    /// use sprite_anim::PaletteRamp;
+    ///
+    /// let from = PaletteRamp::new([0x111111, 0x222222, 0x333333, 0x444444]);
+    /// let to = PaletteRamp::new([0xaa0000, 0xbb0000, 0xcc0000, 0xdd0000]);
+    /// let mut px = [0x22, 0x22, 0x22, 255];
+    /// let swapped = PaletteRamp::swap_rgba(&mut px, &from, &to).unwrap();
+    /// assert_eq!(swapped, 1);
+    /// assert_eq!(px, [0xbb, 0x00, 0x00, 255]);
+    /// ```
+    pub fn swap_rgba(
+        rgba: &mut [u8],
+        from: &PaletteRamp,
+        to: &PaletteRamp,
+    ) -> Result<usize, InvalidRgbaBuffer> {
+        if rgba.len() % 4 != 0 {
+            return Err(InvalidRgbaBuffer { len: rgba.len() });
+        }
+        let mut src = [[0u8; 3]; 4];
+        let mut dst = [[0u8; 3]; 4];
+        for k in 0..4 {
+            src[k] = [
+                ((from.shades[k] >> 16) & 0xff) as u8,
+                ((from.shades[k] >> 8) & 0xff) as u8,
+                (from.shades[k] & 0xff) as u8,
+            ];
+            dst[k] = [
+                ((to.shades[k] >> 16) & 0xff) as u8,
+                ((to.shades[k] >> 8) & 0xff) as u8,
+                (to.shades[k] & 0xff) as u8,
+            ];
+        }
+        let mut swapped = 0usize;
+        let mut i = 0usize;
+        while i < rgba.len() {
             if rgba[i + 3] > 0 {
-                let rgb =
-                    ((rgba[i] as u32) << 16) | ((rgba[i + 1] as u32) << 8) | (rgba[i + 2] as u32);
+                let r = rgba[i];
+                let g = rgba[i + 1];
+                let b = rgba[i + 2];
                 for k in 0..4 {
-                    if rgb == from.shades[k] {
-                        let dst = to.shades[k];
-                        rgba[i] = ((dst >> 16) & 0xff) as u8;
-                        rgba[i + 1] = ((dst >> 8) & 0xff) as u8;
-                        rgba[i + 2] = (dst & 0xff) as u8;
+                    if r == src[k][0] && g == src[k][1] && b == src[k][2] {
+                        rgba[i] = dst[k][0];
+                        rgba[i + 1] = dst[k][1];
+                        rgba[i + 2] = dst[k][2];
+                        swapped += 1;
                         break;
                     }
                 }
             }
             i += 4;
         }
+        Ok(swapped)
     }
 }
 
@@ -216,26 +466,58 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clip_events_and_palette_swap() {
-        let clip = AnimClip::new("burst", false)
-            .with_frame(FrameDef::new(10, 0.1))
-            .with_frame(FrameDef::new(11, 0.1).with_event("split"))
-            .with_socket(Socket::new("muzzle", 0.4, -0.1));
-        assert_eq!(clip.socket("muzzle"), Some((0.4, -0.1)));
-        let mut p = AnimPlayer::new(0);
-        let mut fired = Vec::new();
-        p.advance(&clip, 0.15, |e| fired.push(e.to_string()));
-        assert_eq!(p.frame_index(&clip), 11);
-        assert_eq!(fired, vec!["split"]);
+    fn frame_zero_event_fires_once_and_on_restart_and_loop() {
+        let clip = AnimClip::new("walk", true)
+            .with_frame(FrameDef::new(0, 0.1).with_event("step_l"))
+            .with_frame(FrameDef::new(1, 0.1).with_event("step_r"));
 
-        let from = PaletteRamp {
-            shades: [0x111111, 0x222222, 0x333333, 0x444444],
-        };
-        let to = PaletteRamp {
-            shades: [0xaa0000, 0xbb0000, 0xcc0000, 0xdd0000],
-        };
-        let mut px = [0x22, 0x22, 0x22, 255];
-        PaletteRamp::swap_rgba(&mut px, &from, &to);
-        assert_eq!(px, [0xbb, 0x00, 0x00, 255]);
+        let mut p = AnimPlayer::new(0);
+        let mut events = Vec::new();
+        p.advance(&clip, 0.0, |ev| events.push(ev.to_string()));
+        p.advance(&clip, 0.05, |ev| events.push(ev.to_string()));
+        assert_eq!(events, vec!["step_l"]);
+
+        p.advance(&clip, 0.2, |ev| events.push(ev.to_string()));
+        assert_eq!(events, vec!["step_l", "step_r", "step_l"]);
+
+        events.clear();
+        p.restart();
+        p.advance(&clip, 0.01, |ev| events.push(ev.to_string()));
+        assert_eq!(events, vec!["step_l"]);
+    }
+
+    #[test]
+    fn guards_against_shorter_clip_and_degenerate_inputs() {
+        let long = AnimClip::new("long", true)
+            .with_frame(FrameDef::new(0, 0.1))
+            .with_frame(FrameDef::new(1, 0.1))
+            .with_frame(FrameDef::new(2, 0.1));
+        let short = AnimClip::new("short", false).with_frame(FrameDef::new(9, 0.0));
+        assert!(short.frames()[0].duration() >= MIN_FRAME_DURATION);
+
+        let mut p = AnimPlayer::new(0);
+        p.advance(&long, 0.25, |_| {});
+        assert_eq!(p.frame(), 2);
+
+        // Passing shorter clip resets cleanly without panicking.
+        p.advance(&short, -1.0, |_| {});
+        assert_eq!(p.frame(), 0);
+        assert_eq!(p.elapsed(), 0.0);
+
+        // Non-finite and extreme dt never hang.
+        p.advance(&long, f32::NAN, |_| {});
+        p.advance(&long, f32::INFINITY, |_| {});
+        p.advance(&long, f32::MAX, |_| {});
+        assert!(p.elapsed().is_finite());
+    }
+
+    #[test]
+    fn palette_swap_validates_buffer_len() {
+        let from = PaletteRamp::new([0x111111, 0x222222, 0x333333, 0x444444]);
+        let to = PaletteRamp::new([0xaa0000, 0xbb0000, 0xcc0000, 0xdd0000]);
+        let mut bad = [0x22, 0x22, 0x22];
+        let err = PaletteRamp::swap_rgba(&mut bad, &from, &to).unwrap_err();
+        assert_eq!(err, InvalidRgbaBuffer { len: 3 });
+        assert!(err.to_string().contains('3'));
     }
 }

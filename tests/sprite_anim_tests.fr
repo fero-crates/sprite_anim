@@ -1,0 +1,118 @@
+//! Integration tests for `sprite_anim`.
+
+use sprite_anim::{AnimClip, AnimPlayer, FrameDef, InvalidRgbaBuffer, PaletteRamp, Socket};
+
+#[test]
+fn one_shot_clip_fires_all_events_and_finishes() {
+    let clip = AnimClip::new("burst", false)
+        .with_frame(FrameDef::new(10, 0.1).with_event("start"))
+        .with_frame(FrameDef::new(11, 0.1).with_event("split"))
+        .with_socket(Socket::new("muzzle", 0.4, -0.1));
+
+    assert_eq!(clip.name(), "burst");
+    assert!(!clip.is_looping());
+    assert_eq!(clip.len(), 2);
+    assert!(!clip.is_empty());
+    assert!((clip.total_duration() - 0.2).abs() < 1e-6);
+    assert_eq!(clip.socket("muzzle"), Some((0.4, -0.1)));
+    assert_eq!(clip.socket("missing"), None);
+
+    let mut player = AnimPlayer::new(0);
+    let mut fired = Vec::new();
+    player.advance(&clip, 0.15, |e| fired.push(e.to_string()));
+    assert_eq!(player.frame(), 1);
+    assert_eq!(player.sprite(&clip), Some(11));
+    assert_eq!(fired, vec!["start", "split"]);
+    assert!(!player.is_finished());
+
+    player.advance(&clip, 0.1, |e| fired.push(e.to_string()));
+    assert!(player.is_finished());
+    assert_eq!(fired, vec!["start", "split"]);
+
+    // Further advances after finishing do nothing until restart().
+    player.advance(&clip, 0.5, |e| fired.push(e.to_string()));
+    assert_eq!(fired, vec!["start", "split"]);
+
+    player.restart();
+    assert!(!player.is_finished());
+    assert_eq!(player.frame(), 0);
+    player.advance(&clip, 0.05, |e| fired.push(e.to_string()));
+    assert_eq!(fired, vec!["start", "split", "start"]);
+}
+
+#[test]
+fn play_only_resets_when_clip_changes_and_speed_scales_time() {
+    let idle = AnimClip::new("idle", true)
+        .with_frame(FrameDef::new(0, 0.2))
+        .with_frame(FrameDef::new(1, 0.2));
+    let run = AnimClip::new("run", true)
+        .with_frame(FrameDef::new(2, 0.2))
+        .with_frame(FrameDef::new(3, 0.2));
+
+    let mut player = AnimPlayer::new(0).with_speed(2.0);
+    assert_eq!(player.speed(), 2.0);
+    player.advance(&idle, 0.12, |_| {});
+    assert_eq!(player.frame(), 1);
+
+    // Calling play with the same clip index preserves progress.
+    player.play(0);
+    assert_eq!(player.frame(), 1);
+
+    // Switching to another clip resets to frame 0.
+    player.play(1);
+    assert_eq!(player.clip(), 1);
+    assert_eq!(player.frame(), 0);
+    assert_eq!(player.sprite(&run), Some(2));
+
+    // Negative or NaN speed clamps to 0.0 (paused).
+    player.set_speed(-3.0);
+    assert_eq!(player.speed(), 0.0);
+    player.advance(&run, 1.0, |_| {});
+    assert_eq!(player.frame(), 0);
+
+    player.set_speed(f32::NAN);
+    assert_eq!(player.speed(), 0.0);
+}
+
+#[test]
+fn empty_clip_and_huge_dt_are_safe() {
+    let empty = AnimClip::new("empty", false);
+    let mut player = AnimPlayer::new(0);
+    player.advance(&empty, 0.5, |_| {});
+    assert_eq!(player.sprite(&empty), None);
+
+    let one_shot = AnimClip::new("flash", false)
+        .with_frame(FrameDef::new(4, 0.05).with_event("a"))
+        .with_frame(FrameDef::new(5, 0.05).with_event("b"));
+    let mut fired = Vec::new();
+    player.advance(&one_shot, f32::MAX, |e| fired.push(e.to_string()));
+    assert!(player.is_finished());
+    assert_eq!(fired, vec!["a", "b"]);
+}
+
+#[test]
+fn palette_ramp_swaps_opaque_pixels_and_skips_transparent() {
+    let from = PaletteRamp::new([0x111111, 0x222222, 0x333333, 0x444444]);
+    let to = PaletteRamp::new([0xaa0000, 0xbb0000, 0xcc0000, 0xdd0000]);
+    let mut px = [
+        0x22, 0x22, 0x22, 255, // matches shade 1 -> 0xbb0000
+        0x22, 0x22, 0x22, 0, // transparent -> skipped
+        0x55, 0x66, 0x77, 255, // unmatched -> untouched
+        0x44, 0x44, 0x44, 128, // translucent -> matches shade 3 -> 0xdd0000
+    ];
+    let count = PaletteRamp::swap_rgba(&mut px, &from, &to).unwrap();
+    assert_eq!(count, 2);
+    assert_eq!(
+        px,
+        [
+            0xbb, 0x00, 0x00, 255, 0x22, 0x22, 0x22, 0, 0x55, 0x66, 0x77, 255, 0xdd, 0x00, 0x00,
+            128,
+        ]
+    );
+
+    let mut invalid = [0u8; 5];
+    assert_eq!(
+        PaletteRamp::swap_rgba(&mut invalid, &from, &to),
+        Err(InvalidRgbaBuffer { len: 5 })
+    );
+}
